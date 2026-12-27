@@ -1,0 +1,7 @@
+{
+  "name": "Luna",
+  "author": "NightContainer",
+  "description": "Add-on manager",
+  "longDescription": "Installs, updates and removes add-ons for LiveContainer.",
+  "banner": "images/banner.jpg"
+}
