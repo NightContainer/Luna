@@ -76,6 +76,10 @@ struct InstalledView: View {
                 } else if !addOn.isEnabled {
                     Text("Disabled")
                         .foregroundStyle(.secondary)
+                } else if let offer, library.blockedUpdate(for: addOn, in: offer) != nil {
+                    Text("Update Blocked")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .opacity(addOn.isEnabled ? 1 : 0.6)

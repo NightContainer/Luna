@@ -144,11 +144,7 @@ struct PackageList: View {
             }
             Section {
                 ForEach(offers) { offer in
-                    RouteLink(route: .offered(source: offer.source.url, identifier: offer.package.id)) {
-                        row(offer)
-                    }
-                    .packageMenu(.offered(source: offer.source.url, identifier: offer.package.id), offer: offer,
-                                 addOn: library.installed(offer.package))
+                    OfferRow(offer: offer)
                 }
             } header: {
                 if query.isEmpty, let description = saved?.source.description {
@@ -187,21 +183,61 @@ struct PackageList: View {
             }
         }
     }
+}
 
-    private func row(_ offer: Library.Offer) -> some View {
-        HStack(spacing: 12) {
-            PackageIcon(offer: offer, addOn: nil, size: 48)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(offer.package.name)
-                if let detail = offer.package.description ?? offer.package.author {
-                    Text(detail)
+private struct OfferRow: View {
+    let offer: Library.Offer
+    @ObservedObject private var library = Library.shared
+
+    var body: some View {
+        let route = Route.offered(source: offer.source.url, identifier: offer.package.id)
+        RouteLink(route: route) {
+            HStack(spacing: 12) {
+                PackageIcon(offer: offer, addOn: nil, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(offer.package.name)
+                    if let detail = offer.package.description ?? offer.package.author {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+                PackageButton(offer: offer)
+            }
+        }
+        .packageMenu(route, offer: offer, addOn: library.addOn(offer.package.id))
+    }
+}
+
+struct DependencyList: View {
+    let dependencies: [String: String]
+    let source: URL?
+    @ObservedObject private var library = Library.shared
+
+    var body: some View {
+        List(dependencies.sorted { $0.key < $1.key }, id: \.key) { identifier, range in
+            if let offer = library.dependency(identifier, in: [range], from: source)?.offer {
+                OfferRow(offer: offer)
+            } else if let addOn = library.addOn(identifier) {
+                RouteLink(route: .installed(addOn)) {
+                    HStack(spacing: 12) {
+                        PackageIcon(offer: nil, addOn: addOn, size: 48)
+                        Text(addOn.name)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(identifier)
+                    Text("\(range) isn't in your sources")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
                 }
             }
-            Spacer()
-            PackageButton(offer: offer)
         }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Dependencies")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

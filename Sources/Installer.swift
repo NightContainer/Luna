@@ -26,10 +26,11 @@ enum Installer {
         // An update can have another file name
         let fileName = addOn.lastPathComponent
         let old = try AddOn.installed().first {
-            staged.identifier != nil ? $0.identifier == staged.identifier : $0.fileName == fileName
+            staged.identifier != nil ? $0.identifier == staged.identifier : $0.target == staged.target && $0.fileName == fileName
         }
-        try fm.createDirectory(at: AddOn.directory, withIntermediateDirectories: true)
-        let destination = AddOn.directory.appendingPathComponent(old?.isEnabled == false ? fileName + AddOn.disabledSuffix : fileName)
+        let directory = staged.target.directory
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(old?.isEnabled == false ? fileName + AddOn.disabledSuffix : fileName)
 
         // Moved away instead of overwritten, as it can be loaded
         let backup = staging.appendingPathComponent("old")
@@ -71,8 +72,8 @@ enum Installer {
         return addOns[0]
     }
 
-    private static func inspect(_ addOn: URL) throws -> (executable: URL, identifier: String?) {
-        guard addOn.pathExtension == "framework" else { return (addOn, nil) }
+    private static func inspect(_ addOn: URL) throws -> (executable: URL, identifier: String?, target: AddOn.Target) {
+        guard addOn.pathExtension == "framework" else { return (addOn, nil, .liveContainer) }
         guard let info = NSDictionary(contentsOf: addOn.appendingPathComponent("Info.plist")),
               let identifier = info["CFBundleIdentifier"] as? String else {
             throw LunaError("The add-on has no bundle identifier.")
@@ -80,10 +81,14 @@ enum Installer {
         if let minimum = info["MinimumOSVersion"] as? String, isVersion(DeviceInfo.osVersion, olderThan: minimum) {
             throw LunaError("The add-on needs iOS \(minimum) or later.")
         }
+        let targetName = info["LunaTarget"] as? String ?? AddOn.Target.liveContainer.rawValue
+        guard let target = AddOn.Target(rawValue: targetName) else {
+            throw LunaError("The add-on has an unknown target: \(targetName)")
+        }
         let name = info["CFBundleExecutable"] as? String ?? addOn.deletingPathExtension().lastPathComponent
         let executable = addOn.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: executable.path) else { throw LunaError("The add-on has no executable.") }
-        return (executable, identifier)
+        return (executable, identifier, target)
     }
 
     private static func sign(_ executable: URL) async throws {

@@ -7,6 +7,8 @@ enum Route: Hashable {
     case installed(AddOn)
     case versions(source: URL, identifier: String)
     case settings(AddOn)
+    /// The versions of each, by id. `source` is the one of the package that needs them.
+    case dependencies([String: String], source: URL?)
 }
 
 struct RouteView: View {
@@ -18,6 +20,7 @@ struct RouteView: View {
         case .offered, .installed: PackageView(route: route)
         case .versions(let source, let identifier): VersionList(source: source, identifier: identifier)
         case .settings(let addOn): SettingsPage(addOn: addOn).ignoresSafeArea(.container)
+        case .dependencies(let dependencies, let source): DependencyList(dependencies: dependencies, source: source)
         }
     }
 }

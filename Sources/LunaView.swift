@@ -54,10 +54,22 @@ struct LunaView: View {
             Button("Cancel", role: .cancel) {}
         } message: { addOn in
             if addOn.isLuna {
-                Text("Your other add-ons stay installed but won't get updates. To get Luna back, you'll have to install it by hand.")
+                Text("Your other add-ons won't get updates. To get Luna back, you'll have to install it by hand.")
+            } else {
+                let others = library.dependents(of: addOn)
+                if !others.isEmpty { Text("This also disables \(names(others)).") }
             }
         }
+        .alert("\(library.toSwitch?.addOn.isEnabled == true ? "Disable" : "Enable") \(library.toSwitch?.addOn.name ?? "")?",
+               isPresented: $library.isAskingToSwitch, presenting: library.toSwitch) { addOn, others in
+            Button(addOn.isEnabled ? "Disable" : "Enable") { library.setEnabled(!addOn.isEnabled, [addOn] + others) }
+            Button("Cancel", role: .cancel) {}
+        } message: { addOn, others in
+            Text("This also \(addOn.isEnabled ? "disables" : "enables") \(names(others)).")
+        }
     }
+
+    private func names(_ addOns: [AddOn]) -> String { addOns.map(\.name).formatted(.list(type: .and)) }
 }
 
 private struct RootPage: View {

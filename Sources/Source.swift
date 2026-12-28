@@ -20,8 +20,10 @@ struct Source: Codable, Equatable {
         let screenshotURLs: [String]?
         let versions: [Version]
 
-        func newestVersion(for device: DeviceInfo) -> Version? {
-            versions.filter { $0.supports(device) }.max { isVersion($0.version, olderThan: $1.version) }
+        func newestVersion(for device: DeviceInfo, in ranges: [String] = []) -> Version? {
+            versions.filter { version in
+                version.supports(device) && ranges.allSatisfy { isVersion(version.version, in: $0) }
+            }.max { isVersion($0.version, olderThan: $1.version) }
         }
 
         var lastUpdated: String? { versions.compactMap(\.date).max() }
@@ -37,6 +39,8 @@ struct Source: Codable, Equatable {
         let maxOS: String?
         /// "iphone", "ipad"
         let devices: [String]?
+        /// The versions it works with of each package it needs, by id
+        let dependencies: [String: String]?
         /// yyyy-MM-dd
         let date: String?
         let changelog: String?
@@ -99,15 +103,39 @@ struct DeviceInfo {
     }
 }
 
-/// 1.10 is newer than 1.9, and 1.0 is the same as 1.
-func isVersion(_ a: String, olderThan b: String) -> Bool {
-    func parts(_ version: String) -> [Int] { version.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 } }
+/// 1.10 is newer than 1.9, and 1.0 is the same as 1. nil is older than any.
+func isVersion(_ a: String?, olderThan b: String?) -> Bool {
+    func parts(_ version: String?) -> [Int] { (version ?? "0").split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 } }
     let a = parts(a), b = parts(b)
     for i in 0..<max(a.count, b.count) {
         let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
         if x != y { return x < y }
     }
     return false
+}
+
+/// `range` is like "^1.2" or ">=1.0 <2.0". nil isn't in any, and nothing is in one that can't be read.
+func isVersion(_ version: String?, in range: String) -> Bool {
+    let conditions = range.replacingOccurrences(of: "([<>=^]) +", with: "$1", options: .regularExpression).split(separator: " ")
+    return version != nil && !conditions.isEmpty && conditions.allSatisfy { condition in
+        let sign = condition.prefix { "<>=^".contains($0) }, limit = String(condition.dropFirst(sign.count))
+        guard limit.range(of: #"^[0-9]+(\.[0-9]+)*$"#, options: .regularExpression) != nil else { return false }
+        let isOlder = isVersion(version, olderThan: limit), isNewer = isVersion(limit, olderThan: version)
+        switch sign {
+        case "", ">=": return !isOlder
+        case ">": return isNewer
+        case "<": return isOlder
+        case "<=": return !isNewer
+        case "=": return !isOlder && !isNewer
+        case "^":
+            // The first number that isn't 0 stays the same
+            var next = limit.split(separator: ".").map { Int($0) ?? 0 }
+            let index = next.firstIndex { $0 != 0 } ?? next.count - 1
+            next[index] += 1
+            return !isOlder && isVersion(version, olderThan: next[...index].map(String.init).joined(separator: "."))
+        default: return false
+        }
+    }
 }
 
 private extension DecodingError {

@@ -1,10 +1,8 @@
 # Luna
 
-An add-on manager for [LiveContainer](https://github.com/LiveContainer/LiveContainer). It installs add-ons from sources
-or files, signs them and keeps them updated.
+An add-on manager for [LiveContainer](https://github.com/LiveContainer/LiveContainer). It installs add-ons and tweaks from sources or files, signs them and keeps them updated.
 
-Needs iOS 15 or later and
-[LiveContainer nightly](https://github.com/LiveContainer/LiveContainer/releases/tag/nightly) with a certificate imported.
+Needs iOS 15 or later and [LiveContainer nightly](https://github.com/LiveContainer/LiveContainer/releases/tag/nightly) with a certificate imported.
 
 ## Installing
 
@@ -19,13 +17,17 @@ Luna can update itself after that.
 
 A package is a zip with one `.framework` or `.dylib` in it. Luna can also import a bare `.framework` or `.dylib`.
 
-- A framework replaces the installed one with the same `CFBundleIdentifier`. A `.dylib` replaces the one with the same
-  file name, and can't be updated from a source.
-- Luna won't install an add-on whose `MinimumOSVersion` is newer than the device's.
-- `Icon.png` in the framework (square) is used when the source has no icon.
-- Only the framework's main executable is signed.
-- Luna doesn't rewrite library paths as LiveContainer does for tweaks. An add-on that links CydiaSubstrate needs its own
-  `@rpath`.
+These keys in the framework's `Info.plist` are optional:
+
+- `LunaTarget` (string): `LiveContainer` (the default) installs it in `Tweaks/UIAddOns`, `Guests` in `Tweaks/global`. LiveContainer loads the latter into every apps.
+- `LunaDependencies` (dictionary): the packages it needs, as `com.example.other` = `^1.2`. Luna installs them first, from the same source if it has them, or else from any other. The source has to list them too.
+
+| Version | |
+| --- | --- |
+| `1.0`, `>=1.0` | 1.0 or later |
+| `>1.0`, `<2.0`, `<=2.0`, `=1.2` | The usual |
+| `^1.2` | 1.2 or later, below 2.0 (`^0.1.2`: below 0.2) |
+| `>=1.0 <2.0` | Both |
 
 ## Luna sources
 
@@ -56,6 +58,7 @@ A source is a JSON file at an https address (http works on the local network):
           "minOS": "16.0",
           "maxOS": "18.7.9",
           "devices": ["iphone", "ipad"],
+          "dependencies": {"com.example.other": "^1.2"},
           "downloadURL": "files/addon.zip",
           "sha256": "..."
         }
@@ -70,28 +73,3 @@ Required:
 - source: `name`, `packages`
 - package: `id` (the framework's `CFBundleIdentifier`), `name`, `versions`
 - version: `version`, `downloadURL`, `sha256`
-
-Addresses can be relative to the source. Icons are square, and banners are cropped to about 2:1.
-
-Luna offers the newest version the device supports. Packages with the same `id` are the same add-on, so any source that
-has a newer version can update it.
-
-Luna refreshes sources when LiveContainer starts and when its pages are opened, at most every five minutes (30 seconds
-for a source's own page).
-
-`livecontainer://luna-source?url=<percent-encoded address>` opens Add Source with the address filled in.
-
-## Building
-
-GitHub Actions builds each push and keeps the zip as an artifact of the run. On a Mac with Xcode, `bash build.sh` makes
-`out/Luna.framework.zip`.
-
-## Releasing
-
-Publish a release with the version as its tag, such as `0.1.0`. GitHub Actions attaches `Luna.framework.zip`, and
-[nightcontainer.github.io](https://github.com/NightContainer/nightcontainer.github.io) lists it within an hour. The
-release's notes are shown under "What's New", as plain text. The rest of Luna's page comes from `luna.json`.
-
-## Planned
-
-- Dependencies, and tweaks for guest apps (`Tweaks/global`)

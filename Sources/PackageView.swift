@@ -21,17 +21,17 @@ struct PackageView: View {
 
     private var addOn: AddOn? {
         switch route {
-        case .offered(_, let identifier): return library.addOns.first { $0.identifier == identifier }
+        case .offered(_, let identifier): return library.addOn(identifier)
         case .installed(let addOn):
             // An update can have another file name
-            return library.addOns.first { $0.fileName == addOn.fileName || $0.identifier != nil && $0.identifier == addOn.identifier }
+            return library.addOns.first { $0.id == addOn.id || $0.identifier != nil && $0.identifier == addOn.identifier }
         default: return nil
         }
     }
 
     var body: some View {
         let offer = offer, addOn = addOn
-        let version = offer.flatMap { $0.package.newestVersion(for: library.device) ?? $0.package.newestFirst.first }
+        let version = offer.flatMap { library.newestVersion(of: $0.package) ?? $0.package.newestFirst.first }
         List {
             // A row would clip the images with its rounded corners
             Section {} header: {
@@ -41,10 +41,19 @@ struct PackageView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             }
 
+            if let offer, let addOn {
+                let warnings = [library.blockedUpdate(for: addOn, in: offer), library.unsupported(addOn, in: offer)].compactMap { $0 }
+                ForEach(warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             if let addOn, !addOn.isLuna {
                 Section {
                     Toggle("Enable", isOn: Binding(get: { addOn.isEnabled }, set: { library.setEnabled($0, addOn) }))
-                    if LunaSettingsPage(addOn.fileName) != nil {
+                    if addOn.target == .liveContainer, LunaSettingsPage(addOn.fileName) != nil {
                         RouteLink(route: .settings(addOn)) { Text("Settings") }
                     }
                 }
@@ -71,7 +80,13 @@ struct PackageView: View {
                         info("Installed From", origin)
                     }
                 } else if let addOn {
-                    info("File", addOn.fileName)
+                    info("File", addOn.id)
+                }
+                let dependencies = version?.dependencies ?? addOn?.dependencies ?? [:]
+                if !dependencies.isEmpty {
+                    RouteLink(route: .dependencies(dependencies, source: offer?.source.url)) {
+                        info("Dependencies", String(dependencies.count))
+                    }
                 }
             } footer: {
                 footer(offer, addOn, version)
@@ -231,7 +246,7 @@ struct VersionList: View {
     var body: some View {
         List {
             if let offer = library.offer(identifier, from: source) {
-                let installed = library.installed(offer.package)
+                let installed = library.addOn(offer.package.id)
                 ForEach(Array(offer.package.newestFirst.enumerated()), id: \.offset) { _, version in
                     Section {
                         VersionSummary(version: version)

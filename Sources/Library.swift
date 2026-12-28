@@ -21,7 +21,6 @@ final class Library: ObservableObject {
         }
     }
 
-    /// A package in one of the sources
     struct Offer: Identifiable {
         let source: SavedSource
         let package: Source.Package
@@ -49,15 +48,18 @@ final class Library: ObservableObject {
     private(set) var errorMessage = ""
     @Published var isAskingToUninstall = false
     private(set) var addOnToUninstall: AddOn?
+    @Published var isAskingToSwitch = false
+    /// To enable or disable, and what changes with it
+    private(set) var toSwitch: (addOn: AddOn, others: [AddOn])?
 
     var needsRestart: Bool {
         addOns.contains { restartEffect(on: $0) != nil } || AddOn.atLaunch.contains { old in
-            old.isEnabled && !addOns.contains { $0.fileName == old.fileName }
+            old.isEnabled && !addOns.contains { $0.id == old.id }
         }
     }
 
     func restartEffect(on addOn: AddOn) -> String? {
-        let loaded = AddOn.atLaunch.first { $0.fileName == addOn.fileName && $0.isEnabled }
+        let loaded = AddOn.atLaunch.first { $0.id == addOn.id && $0.isEnabled }
         if !addOn.isEnabled { return loaded == nil ? nil : "Disabled after restart" }
         if loaded == nil { return "Enabled after restart" }
         return loaded == addOn ? nil : "Updates after restart"
@@ -107,9 +109,43 @@ final class Library: ObservableObject {
         updateBadge()
     }
 
+    /// Asks first if others have to change with it.
     func setEnabled(_ enabled: Bool, _ addOn: AddOn) {
-        attempt { try addOn.setEnabled(enabled) }
+        if enabled, let missing = addOn.dependencies.first(where: { identifier, range in
+            !isVersion(self.addOn(identifier)?.version, in: range)
+        }) {
+            return show(LunaError("\(addOn.name) needs \(name(of: missing.key)) \(missing.value), which isn't installed."))
+        }
+        let others = enabled ? disabledDependencies(of: addOn) : dependents(of: addOn)
+        if others.isEmpty { return setEnabled(enabled, [addOn]) }
+        toSwitch = (addOn, others)
+        isAskingToSwitch = true
+    }
+
+    func setEnabled(_ enabled: Bool, _ addOns: [AddOn]) {
+        attempt { for addOn in addOns { try addOn.setEnabled(enabled) } }
         reload()
+    }
+
+    private func disabledDependencies(of addOn: AddOn) -> [AddOn] {
+        related(to: addOn) { $0.dependencies.keys.compactMap(self.addOn).filter { !$0.isEnabled } }
+    }
+
+    /// The enabled add-ons that need it
+    func dependents(of addOn: AddOn) -> [AddOn] {
+        related(to: addOn) { needed in
+            addOns.filter { $0.isEnabled && needed.identifier.map($0.dependencies.keys.contains) == true }
+        }
+    }
+
+    /// The ones `next` gives for the add-on, for those, and so on
+    private func related(to addOn: AddOn, next: (AddOn) -> [AddOn]) -> [AddOn] {
+        var found = [addOn], index = 0
+        while index < found.count {
+            found += next(found[index]).filter { !found.contains($0) }
+            index += 1
+        }
+        return Array(found.dropFirst())
     }
 
     func askToUninstall(_ addOn: AddOn) {
@@ -118,6 +154,7 @@ final class Library: ObservableObject {
     }
 
     func uninstall(_ addOn: AddOn) {
+        setEnabled(false, dependents(of: addOn))
         attempt {
             try addOn.delete()
             if let identifier = addOn.identifier { try setOrigin(nil, of: identifier) }
@@ -129,27 +166,97 @@ final class Library: ObservableObject {
         await install(url.lastPathComponent) {
             let isScoped = url.startAccessingSecurityScopedResource()
             defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
-            if let identifier = try await Installer.install(url) { try self.setOrigin(nil, of: identifier) }
+            guard let identifier = try await Installer.install(url) else { return nil }
+            try self.setOrigin(nil, of: identifier)
+            self.reload()
+            if let addOn = self.addOn(identifier) {
+                try await self.fetch(self.missing(addOn.dependencies, of: addOn.name, identifier, addOn.version ?? "0", from: nil))
+            }
+            return identifier
         }
     }
 
     func install(_ version: Source.Version, of offer: Offer) async {
-        let package = offer.package
-        await install(package.id) {
-            guard let url = offer.source.url(version.downloadURL) else {
-                throw LunaError("The source has an invalid download address.")
-            }
-            let (file, response) = try await self.download(url)
-            defer { try? FileManager.default.removeItem(at: file) }
-            try Self.check(response)
-            _ = try await Installer.install(file, identifier: package.id, sha256: version.sha256)
-            try self.setOrigin(offer.source.url, of: package.id)
+        await install(offer.package.id) {
+            let package = offer.package
+            if let conflict = self.conflict(of: version, of: package) { throw LunaError(conflict + ".") }
+            let missing = try self.missing(version.dependencies ?? [:], of: package.name, package.id, version.version,
+                                           from: offer.source.url)
+            try await self.fetch(missing + [(version, offer)])
+            return offer.package.id
         }
     }
 
-    /// The caller deletes the file.
-    private func download(_ url: URL) async throws -> (URL, URLResponse) {
+    /// The dependencies to install, each after its own. `version` is what the one that needs them has or will have.
+    private func missing(_ dependencies: [String: String], of name: String, _ identifier: String, _ version: String,
+                         from source: URL?) throws -> [(Source.Version, Offer)] {
+        var found: [(Source.Version, Offer)] = [], planned = [identifier: version], demands: [String: [Demand]] = [:]
+        func find(_ dependencies: [String: String], of name: String, from source: URL?) throws {
+            for (identifier, range) in dependencies.sorted(by: { $0.key < $1.key }) {
+                demands[identifier, default: []].append(Demand(name: name, range: range))
+                if isVersion(planned[identifier] ?? addOn(identifier)?.version, in: range) { continue }
+                let demands = self.demands(on: identifier, except: Set(planned.keys)) + demands[identifier, default: []]
+                guard planned[identifier] == nil,
+                      let (version, offer) = dependency(identifier, in: demands.map(\.range), from: source) else {
+                    throw LunaError("\(describe(demands, on: identifier)), but your sources have no such version.")
+                }
+                planned[identifier] = version.version
+                try find(version.dependencies ?? [:], of: offer.package.name, from: offer.source.url)
+                found.append((version, offer))
+            }
+        }
+        try find(dependencies, of: name, from: source)
+        return found
+    }
+
+    /// The versions of an add-on that another one works with
+    private struct Demand {
+        let name: String
+        let range: String
+    }
+
+    private func demands(on identifier: String, except changing: Set<String> = []) -> [Demand] {
+        addOns.filter { !changing.contains($0.identifier ?? "") }.compactMap { addOn in
+            addOn.dependencies[identifier].map { Demand(name: addOn.name, range: $0) }
+        }
+    }
+
+    /// The installed add-ons that don't work with it, as "A needs B <2.0"
+    private func conflict(of version: Source.Version, of package: Source.Package) -> String? {
+        let broken = demands(on: package.id).filter { !isVersion(version.version, in: $0.range) }
+        return broken.isEmpty ? nil : describe(broken, on: package.id)
+    }
+
+    private func describe(_ demands: [Demand], on identifier: String) -> String {
+        demands.map { "\($0.name) needs \(name(of: identifier)) \($0.range)" }.formatted(.list(type: .and))
+    }
+
+    /// The newest in `source` that fits, or else in any
+    func dependency(_ identifier: String, in ranges: [String], from source: URL?) -> (version: Source.Version, offer: Offer)? {
+        let fitting = offers.filter { $0.package.id == identifier }.compactMap { offer in
+            offer.package.newestVersion(for: device, in: ranges).map { (version: $0, offer: offer) }
+        }
+        return fitting.first { $0.offer.source.url == source }
+            ?? fitting.max { isVersion($0.version.version, olderThan: $1.version.version) }
+    }
+
+    private func fetch(_ versions: [(Source.Version, Offer)]) async throws {
         defer { downloadProgress = nil }
+        for (index, (version, offer)) in versions.enumerated() {
+            guard let url = offer.source.url(version.downloadURL) else {
+                throw LunaError("The source has an invalid download address.")
+            }
+            let (file, response) = try await download(url) { (Double(index) + $0) / Double(versions.count) }
+            defer { try? FileManager.default.removeItem(at: file) }
+            downloadProgress = Double(index + 1) / Double(versions.count)
+            try Self.check(response)
+            _ = try await Installer.install(file, identifier: offer.package.id, sha256: version.sha256)
+            try setOrigin(offer.source.url, of: offer.package.id)
+        }
+    }
+
+    /// The caller deletes the file. `overall` turns its progress into the whole installation's.
+    private func download(_ url: URL, overall: @escaping (Double) -> Double) async throws -> (URL, URLResponse) {
         var observation: NSKeyValueObservation?
         defer { observation?.invalidate() }
         return try await withCheckedThrowingContinuation { continuation in
@@ -165,7 +272,7 @@ final class Library: ObservableObject {
                 })
             }
             observation = task.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
-                let fraction = progress.fractionCompleted
+                let fraction = overall(progress.fractionCompleted)
                 Task { @MainActor in self?.showProgress(fraction, of: task) }
             }
             task.resume()
@@ -180,6 +287,8 @@ final class Library: ObservableObject {
 
     func installUpdates() async {
         for (_, offer, version) in updates {
+            // Another update can have needed it
+            if addOn(offer.package.id)?.version == version.version { continue }
             await install(version, of: offer)
             if isShowingError { return }
         }
@@ -197,16 +306,19 @@ final class Library: ObservableObject {
         try Self.write(origins, to: Self.originsFile)
     }
 
-    private func install(_ id: String, _ action: () async throws -> Void) async {
+    /// `action` returns the add-on's identifier.
+    private func install(_ id: String, _ action: () async throws -> String?) async {
         guard installing == nil else { return }
         installing = id
         defer { installing = nil }
+        var identifier: String?
         do {
-            try await action()
+            identifier = try await action()
         } catch {
             show(error)
         }
         reload()
+        if let addOn = identifier.flatMap(addOn), addOn.isEnabled { setEnabled(true, disabledDependencies(of: addOn)) }
     }
 
     func show(_ error: Error) {
@@ -234,13 +346,14 @@ final class Library: ObservableObject {
         }
     }
 
+    func offer(for addOn: AddOn) -> Offer? { addOn.identifier.flatMap(newestOffer) }
+
     /// The newest one in any source. If several have it, the one the add-on came from.
-    func offer(for addOn: AddOn) -> Offer? {
-        guard let identifier = addOn.identifier else { return nil }
+    private func newestOffer(of identifier: String) -> Offer? {
         let origin = origins[identifier]
         return offers.filter { $0.package.id == identifier }.max { a, b in
-            let versionA = a.package.newestVersion(for: device)?.version ?? "0"
-            let versionB = b.package.newestVersion(for: device)?.version ?? "0"
+            let versionA = newestVersion(of: a.package)?.version
+            let versionB = newestVersion(of: b.package)?.version
             if isVersion(versionA, olderThan: versionB) { return true }
             return a.source.url != origin && b.source.url == origin && !isVersion(versionB, olderThan: versionA)
         }
@@ -252,14 +365,41 @@ final class Library: ObservableObject {
         return sources.first { $0.url == url }?.source.name ?? url.absoluteString
     }
 
-    func installed(_ package: Source.Package) -> AddOn? {
-        addOns.first { $0.identifier == package.id }
+    func addOn(_ identifier: String) -> AddOn? {
+        addOns.first { $0.identifier == identifier }
+    }
+
+    private func name(of identifier: String) -> String {
+        addOn(identifier)?.name ?? newestOffer(of: identifier)?.package.name ?? identifier
+    }
+
+    /// The newest that the device and the installed add-ons work with
+    func newestVersion(of package: Source.Package) -> Source.Version? {
+        package.newestVersion(for: device, in: demands(on: package.id).map(\.range))
     }
 
     func update(for addOn: AddOn, in offer: Offer) -> Source.Version? {
-        guard let newest = offer.package.newestVersion(for: device),
-              isVersion(addOn.version ?? "0", olderThan: newest.version) else { return nil }
+        guard let newest = newestVersion(of: offer.package), isVersion(addOn.version, olderThan: newest.version) else { return nil }
         return newest
+    }
+
+    /// Why the newest version isn't offered as an update
+    func blockedUpdate(for addOn: AddOn, in offer: Offer) -> String? {
+        guard let newest = offer.package.newestVersion(for: device), isVersion(addOn.version, olderThan: newest.version),
+              let conflict = conflict(of: newest, of: offer.package) else { return nil }
+        return "Version \(newest.version) is available, but \(conflict)."
+    }
+
+    /// Why the newest version doesn't run on this device, or the installed one, as a source can raise what it requires
+    func unsupported(_ addOn: AddOn, in offer: Offer) -> String? {
+        let package = offer.package
+        guard let newest = package.newestFirst.first else { return nil }
+        let isUpdate = isVersion(addOn.version, olderThan: newest.version)
+        guard let version = isUpdate ? newest : package.versions.first(where: { $0.version == addOn.version }),
+              !version.supports(device), let requirements = version.requirements else { return nil }
+        let text = isUpdate ? "Version \(version.version) is available, but requires \(requirements)."
+            : "The source says this version requires \(requirements)."
+        return package.newestVersion(for: device) == nil ? text + " If you uninstall it, you can't install it again." : text
     }
 
     var updates: [(addOn: AddOn, offer: Offer, version: Source.Version)] { updates(for: addOns) }

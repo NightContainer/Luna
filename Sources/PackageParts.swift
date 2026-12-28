@@ -7,7 +7,7 @@ struct PackageButton: View {
     @ObservedObject private var library = Library.shared
 
     var body: some View {
-        let addOn = library.installed(offer.package)
+        let addOn = library.addOn(offer.package.id)
         if library.installing == offer.package.id {
             InstallProgress()
         } else if let addOn {
@@ -17,9 +17,9 @@ struct PackageButton: View {
                 RestartLabel(effect)
                     .padding(.trailing, 12)
             } else {
-                status("Installed")
+                status(library.blockedUpdate(for: addOn, in: offer) == nil ? "Installed" : "Update Blocked")
             }
-        } else if let version = offer.package.newestVersion(for: library.device) {
+        } else if let version = library.newestVersion(of: offer.package) ?? offer.package.newestVersion(for: library.device) {
             button("Get", version)
         } else {
             status("Not Supported")
@@ -97,7 +97,7 @@ struct PackageAction: Identifiable {
                 if let version = offer.package.versions.first(where: { $0.version == addOn.version }), version.supports(library.device) {
                     install("Reinstall", "arrow.clockwise", version, offer)
                 }
-            } else if let version = offer.package.newestVersion(for: library.device) {
+            } else if let version = library.newestVersion(of: offer.package) ?? offer.package.newestVersion(for: library.device) {
                 install("Get", "arrow.down.circle", version, offer)
             }
         }
