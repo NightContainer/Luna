@@ -73,8 +73,8 @@ Required:
 
 Addresses can be relative to the source. Icons are square, and banners are cropped to about 2:1.
 
-Luna offers the newest version the device supports. An add-on is only updated from the source it was installed from. An
-imported one is updated from any source that has it.
+Luna offers the newest version the device supports. Packages with the same `id` are the same add-on, so any source that
+has a newer version can update it.
 
 Luna refreshes sources when LiveContainer starts and when its pages are opened, at most every five minutes (30 seconds
 for a source's own page).

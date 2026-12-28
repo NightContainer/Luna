@@ -67,6 +67,9 @@ struct PackageView: View {
                     if let size = version?.size { info("Size", ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
                     if let requirements = version?.requirements { info("Requires", requirements) }
                     info("Source", offer.source.source.name)
+                    if let origin = addOn.flatMap(library.origin), origin != offer.source.source.name {
+                        info("Installed From", origin)
+                    }
                 } else if let addOn {
                     info("File", addOn.fileName)
                 }

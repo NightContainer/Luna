@@ -66,7 +66,7 @@ final class Library: ObservableObject {
     let device = DeviceInfo(osVersion: DeviceInfo.osVersion,
                             kind: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone")
 
-    /// The source each add-on was installed from. Only that one can update it, as another could use the same identifier.
+    /// The source each add-on was installed from
     private var origins: [String: URL]
 
     private static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -86,7 +86,7 @@ final class Library: ObservableObject {
 
     static let defaultSource: SavedSource? = {
         let empty = Data(#"{"name": "Luna Add-on", "packages": []}"#.utf8)
-        guard let url = URL(string: "https://nightcontainer.github.io/luna/source.json"),
+        guard let url = URL(string: "https://github.com/NightContainer/nightcontainer.github.io/releases/download/source/source.json"),
               let source = try? Source(json: empty) else { return nil }
         return SavedSource(url: url, source: source)
     }()
@@ -234,14 +234,22 @@ final class Library: ObservableObject {
         }
     }
 
-    /// An imported add-on can be updated by any source that has it.
+    /// The newest one in any source. If several have it, the one the add-on came from.
     func offer(for addOn: AddOn) -> Offer? {
         guard let identifier = addOn.identifier else { return nil }
-        if let origin = origins[identifier] { return offer(identifier, from: origin) }
+        let origin = origins[identifier]
         return offers.filter { $0.package.id == identifier }.max { a, b in
-            isVersion(a.package.newestVersion(for: device)?.version ?? "0",
-                      olderThan: b.package.newestVersion(for: device)?.version ?? "0")
+            let versionA = a.package.newestVersion(for: device)?.version ?? "0"
+            let versionB = b.package.newestVersion(for: device)?.version ?? "0"
+            if isVersion(versionA, olderThan: versionB) { return true }
+            return a.source.url != origin && b.source.url == origin && !isVersion(versionB, olderThan: versionA)
         }
+    }
+
+    /// The name of the source it came from, or its address if that source was removed
+    func origin(of addOn: AddOn) -> String? {
+        guard let url = addOn.identifier.flatMap({ origins[$0] }) else { return nil }
+        return sources.first { $0.url == url }?.source.name ?? url.absoluteString
     }
 
     func installed(_ package: Source.Package) -> AddOn? {
